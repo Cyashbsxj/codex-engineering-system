@@ -1,0 +1,59 @@
+name: Publish v2.2 to GitHub Packages
+
+on:
+  push:
+    branches: [package-v2-2-once]
+    paths: [.github/workflows/publish-v2-2-package.yml]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.repository == 'Cyashbsxj/codex-engineering-system'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      SOURCE_COMMIT: 154c9a4425e6d20fba643930297d3a0365757dd6
+      IMAGE: ghcr.io/cyashbsxj/codex-engineering-system:v2.2
+    steps:
+      - name: Assemble and verify the three ZIP files
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/codex-input"
+          out="$RUNNER_TEMP/codex-package"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth=1 https://github.com/Cyashbsxj/codex-engineering-system.git "$SOURCE_COMMIT"
+          mkdir -p "$out/files"
+          git -C "$src" archive --format=zip "$SOURCE_COMMIT" -- .agents .codex docs ':(top,glob)*.md' > "$out/files/codex-engineering-system-v2.2-source.zip"
+          git -C "$src" show "$SOURCE_COMMIT:downloads/codex-engineering-system-v2.2.zip" > "$out/files/codex-engineering-system-v2.2.zip"
+          git -C "$src" show "$SOURCE_COMMIT:downloads/codex-engineering-system-v2.2-illustrated.zip" > "$out/files/codex-engineering-system-v2.2-illustrated.zip"
+          cd "$out/files"
+          sha256sum -c <<'SUMS'
+          535dbfc41d50ba411aa5148a1395b1d4ac3e5ae1f9f64c9000e3370eb155c0ad  codex-engineering-system-v2.2.zip
+          b5e7fa08a27b03baa1767bc195df7c5e8ad153527c6ecaa9897b396116f00b03  codex-engineering-system-v2.2-illustrated.zip
+          SUMS
+          for file in *.zip; do unzip -tq "$file"; done
+          cat > "$out/Dockerfile" <<'DOCKERFILE'
+          FROM scratch
+          LABEL org.opencontainers.image.source="https://github.com/Cyashbsxj/codex-engineering-system"
+          LABEL org.opencontainers.image.description="Codex Engineering System v2.2 source, base ZIP, and illustrated ZIP. File storage only; no runnable application."
+          LABEL org.opencontainers.image.version="v2.2"
+          COPY files/ /downloads/
+          DOCKERFILE
+          docker build --label "org.opencontainers.image.revision=$SOURCE_COMMIT" -t "$IMAGE" "$out"
+      - name: Publish and verify the registry manifest
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/codex-ghcr-auth"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker push "$IMAGE"
+          docker buildx imagetools inspect "$IMAGE"
